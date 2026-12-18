@@ -233,7 +233,8 @@ a{color:var(--link);cursor:pointer;text-decoration:none}a:hover{text-decoration:
         <div class="tx"><select id="meStatus" aria-label="Seu status"><option value="online">Disponível</option><option value="busy">Ocupado</option><option value="away">Ausente</option><option value="invisible">Invisível</option></select>
           <input id="meMsg" maxlength="60" aria-label="Mensagem pessoal" placeholder="Escreva sua mensagem pessoal">
           <span class="note"><a id="editMe">Editar personagem</a></span></div></div>
-      <div class="bar"><button class="btn" type="button" id="bNewGroup">&#128101; Criar grupo</button><button class="btn" type="button" id="bSwitch">Trocar de personagem</button></div>
+      <div class="bar"><button class="btn pri" type="button" id="bAddFriend">&#10133; Adicionar amigo</button><button class="btn" type="button" id="bNewGroup">&#128101; Criar grupo</button><button class="btn" type="button" id="bSwitch">Trocar de personagem</button></div>
+      <form class="bar" id="fForm" hidden><input id="fAdd" aria-label="Usuário da amiga" placeholder="usuário (ex.: aurora.2000)" style="flex:1;min-width:0;border:1px solid #8fa5bf;border-radius:2px;padding:3px 6px"><button class="btn pri" type="submit">Enviar pedido</button><span class="err" id="fAddErr" style="width:100%"></span></form>
       <div id="contacts"></div>
       <div class="foot"><span id="modeNote"></span><a id="logout">Sair</a></div>
     </div>
@@ -406,7 +407,7 @@ function tickClock(){const d=new Date();$('clock').innerHTML=d.toLocaleTimeStrin
 tickClock();setInterval(tickClock,20000);
 
 /* ---------- dados: modo local ou online (db) ---------- */
-const S={db:null,uid:null,canWrite:true,chars:new Map(),me:null,group:null,groups:[],unsubGroups:null,chLoaded:false,peer:null,room:null,unsubChars:null,unsubMsgs:null,seenTs:0,msgs:[]};
+const S={friends:[],unsubFriends:null,db:null,uid:null,canWrite:true,chars:new Map(),me:null,group:null,groups:[],unsubGroups:null,chLoaded:false,peer:null,room:null,unsubChars:null,unsubMsgs:null,seenTs:0,msgs:[]};
 const BOT={id:'bot_lia',nick:'Lia',user:'lia.demo',msg:'(*) amiga de teste: me chame!',body:'pink',hair:'brown',style:'long',acc:'bow',status:'online',bot:true};
 const stOf=c=>['online','busy','away'].includes(c&&c.status)&&(!c.seen||Date.now()-c.seen<180000)?c.status:'offline';
 const newId=()=>'c_'+Date.now().toString(36)+Math.random().toString(36).slice(2,6);
@@ -437,6 +438,7 @@ const DB={
   doc(path){const [t,id]=path.split('/');
     return{
       async set(d){const r=toRow(d);if(t==='characters')r.owner=S.uid;const {error}=await SB.from(t).upsert({id,...r});if(error)throw error},
+      async delete(){const {error}=await SB.from(t).delete().eq('id',id);if(error)throw error},
       async update(p){const {error}=await SB.from(t).update(toRow(p)).eq('id',id);if(error)throw error}}}
 };
 async function authIn(u){
@@ -448,7 +450,8 @@ async function authIn(u){
 function authOut(){
   if(S.unsubChars){S.unsubChars();S.unsubChars=null}
   if(S.unsubGroups){S.unsubGroups();S.unsubGroups=null}
-  S.uid=null;S.me=null;S.chars=new Map();S.groups=[];S.chLoaded=false;S.db=DB;
+  if(S.unsubFriends){S.unsubFriends();S.unsubFriends=null}
+  S.friends=[];S.uid=null;S.me=null;S.chars=new Map();S.groups=[];S.chLoaded=false;S.db=DB;
   closeWin(W.main);closeWin(W.chat);closeWin(W.group);
   $('tabs').hidden=true;$('accNote').hidden=true;setTab('acc');openWin(W.login);
 }
@@ -567,7 +570,7 @@ function patchChar(id,patch){
   else{const cs=LS.get('msaur_chars',[]);const i=cs.findIndex(x=>x.id===id);if(i>=0){Object.assign(cs[i],patch);LS.set('msaur_chars',cs)}}
 }
 function persistMe(patch){Object.assign(S.me,patch);patchChar(S.me.id,patch)}
-function loadLocalChars(){S.chars=new Map([[BOT.id,BOT],...LS.get('msaur_chars',[]).map(c=>[c.id,c])]);S.groups=LS.get('msaur_groups',[]);if(S.me&&S.chars.has(S.me.id))S.me=S.chars.get(S.me.id)}
+function loadLocalChars(){S.chars=new Map([[BOT.id,BOT],...LS.get('msaur_chars',[]).map(c=>[c.id,c])]);S.groups=LS.get('msaur_groups',[]);S.friends=LS.get('msaur_friends',[]);if(S.me&&S.chars.has(S.me.id))S.me=S.chars.get(S.me.id)}
 function enter(c){
   if(S.me&&S.me.id!==c.id){patchChar(S.me.id,{status:'offline'});closeWin(W.chat);closeWin(W.group)}
   S.me=c;persistMe(S.db?{status:$('selStatus').value,seen:Date.now()}:{status:$('selStatus').value});
@@ -580,6 +583,7 @@ function startSubs(){
     if(S.me&&S.chars.has(S.me.id))S.me=S.chars.get(S.me.id);
     renderLogin();if(S.me){renderMain();renderProfiles()}},
     ()=>{S.chLoaded=true;renderLogin();$('modeNote').textContent='Sem conexão com a lista de amigos.'});
+  S.unsubFriends=S.db.collection('friends').onSnapshot(snap=>{S.friends=snap.docs.map(d=>({id:d.id,...d.data()}));if(S.me)renderMain()},()=>{});
   S.unsubGroups=S.db.collection('groups').onSnapshot(snap=>{
     S.groups=snap.docs.map(d=>({id:d.id,...d.data()}));
     if(S.me){renderMain();renderProfiles()}},()=>{});
@@ -591,7 +595,7 @@ function renderMain(){
   if(document.activeElement!==$('meMsg'))$('meMsg').value=S.me.msg||'';
   $('modeNote').textContent=S.db?'Online':'Modo local (demonstração)';
   const box=$('contacts');box.textContent='';
-  const others=[...S.chars.values()].filter(c=>c.id!==S.me.id&&c.nick);
+  const others=friendChars();
   const on=others.filter(c=>stOf(c)!=='offline'),off=others.filter(c=>stOf(c)==='offline');
   const grp=(t,arr)=>{if(!arr.length)return;const h=document.createElement('div');h.className='grp';h.textContent=t+' ('+arr.length+')';box.appendChild(h);
     arr.forEach(c=>{const b=document.createElement('button');b.type='button';b.className='ct';
@@ -599,8 +603,8 @@ function renderMain(){
       const d=document.createElement('span');d.className='dot '+stOf(c);
       const n=document.createElement('span');n.className='nm';const nb=document.createElement('b');nb.textContent=c.nick;const ns=document.createElement('span');ns.textContent=c.msg||'';n.append(nb,ns);
       b.append(f,n,d);b.onclick=()=>openChat(c);box.appendChild(b)})};
-  renderGroups(box);grp('Online',on);grp('Offline',off);
-  if(!others.length){const p=document.createElement('div');p.className='note';p.style.padding='14px';p.textContent='Ainda não há outros personagens. Peça para sua amiga abrir o link e criar o dela.';box.appendChild(p)}
+  renderReq(box);renderGroups(box);grp('Online',on);grp('Offline',off);
+  if(!others.length){const p=document.createElement('div');p.className='note';p.style.padding='14px';p.textContent='Você ainda não tem amigos aqui. Clique em Adicionar amigo e digite o usuário da sua amiga.';box.appendChild(p)}
 }
 $('meStatus').onchange=e=>{persistMe({status:e.target.value});renderMain()};
 $('meMsg').onchange=e=>{persistMe({msg:e.target.value.trim().slice(0,60)})};
@@ -612,6 +616,44 @@ $('logout').onclick=()=>{
 $('bSwitch').onclick=()=>$('logout').click();
 $('bNewGroup').onclick=()=>openGroupForm(null);
 addEventListener('pagehide',()=>{if(S.me&&S.db)S.db.doc('characters/'+S.me.id).update({status:'offline'}).catch(()=>{})});
+
+/* ---------- amigos ---------- */
+const frRow=id=>S.friends.find(f=>(f.a===S.me.id&&f.b===id)||(f.b===S.me.id&&f.a===id));
+const friendChars=()=>[...S.chars.values()].filter(c=>c.nick&&c.id!==S.me.id&&((!S.db&&c.bot)||(frRow(c.id)||{}).status==='accepted'));
+async function saveFriend(id,patch,isNew){
+  try{
+    if(S.db){const d=S.db.doc('friends/'+id);if(isNew)await d.set(patch);else if(patch)await d.update(patch);else await d.delete()}
+    else{let all=LS.get('msaur_friends',[]);
+      all=isNew?[...all,{id,...patch}]:patch?all.map(f=>f.id===id?{...f,...patch}:f):all.filter(f=>f.id!==id);LS.set('msaur_friends',all)}
+    S.friends=isNew?[...S.friends,{id,...patch}]:patch?S.friends.map(f=>f.id===id?{...f,...patch}:f):S.friends.filter(f=>f.id!==id);
+    renderMain();return true;
+  }catch(e){$('fForm').hidden=false;$('fAddErr').textContent='Não foi possível agora. Tente de novo.';return false}
+}
+function renderReq(box){
+  const me=S.me.id,inc=S.friends.filter(f=>f.b===me&&f.status==='pending'&&S.chars.has(f.a)),out=S.friends.filter(f=>f.a===me&&f.status==='pending'&&S.chars.has(f.b));
+  const head=t=>{const h=document.createElement('div');h.className='grp';h.textContent=t;box.appendChild(h)};
+  const row=(c,sub,btns)=>{const d=document.createElement('div');d.className='ct';d.style.cursor='default';
+    const f=document.createElement('span');f.className='fig';f.innerHTML=fig(c);
+    const n=document.createElement('span');n.className='nm';const b=document.createElement('b');b.textContent=c.nick;const u=document.createElement('span');u.textContent=sub;n.append(b,u);
+    d.append(f,n,...btns);box.appendChild(d)};
+  const bt=(t,cls,fn)=>{const b=document.createElement('button');b.type='button';b.className='btn '+cls;b.textContent=t;b.style.cssText='padding:2px 8px;font-size:11px';b.onclick=fn;return b};
+  if(inc.length){head('Pedidos de amizade ('+inc.length+')');
+    inc.forEach(f=>row(S.chars.get(f.a),'quer te adicionar',[bt('Aceitar','pri',()=>saveFriend(f.id,{status:'accepted'})),bt('Recusar','',()=>saveFriend(f.id,null))]))}
+  if(out.length){head('Aguardando resposta ('+out.length+')');
+    out.forEach(f=>row(S.chars.get(f.b),'pedido enviado',[bt('Cancelar','',()=>saveFriend(f.id,null))]))}
+}
+$('bAddFriend').onclick=()=>{$('fForm').hidden=!$('fForm').hidden;$('fAddErr').textContent='';if(!$('fForm').hidden)$('fAdd').focus()};
+$('fForm').addEventListener('submit',async ev=>{
+  ev.preventDefault();const err=$('fAddErr');err.textContent='';
+  const u=$('fAdd').value.trim().toLowerCase().replace(/@msauradon$/,'');if(!u)return;
+  const c=[...S.chars.values()].find(x=>x.user===u);
+  if(!c){err.textContent='Não achei ninguém com esse usuário.';return}
+  if(c.id===S.me.id){err.textContent='Esse é o seu personagem.';return}
+  const old=frRow(c.id);
+  if(old||(!S.db&&c.bot)){err.textContent=(old&&old.status!=='accepted')?(old.a===S.me.id?'Pedido já enviado, aguarde a resposta.':'Essa pessoa já te adicionou: aceite o pedido na lista.'):'Vocês já são amigos.';return}
+  if(S.db&&!S.canWrite){err.textContent='Você precisa de acesso de colaborador.';return}
+  if(await saveFriend(newId(),{a:S.me.id,b:c.id,status:'pending'},true)){$('fAdd').value='';err.textContent='Pedido enviado para '+c.nick+'!'}
+});
 
 /* ---------- grupos ---------- */
 const myGroups=()=>S.me?S.groups.filter(g=>Array.isArray(g.members)&&g.members.includes(S.me.id)):[];
@@ -632,14 +674,14 @@ function openGroupForm(g){
   $('gTitle').textContent=g?'Editar grupo':'Novo grupo';$('gSave').textContent=g?'Salvar grupo':'Criar grupo';
   $('gName').value=g?g.name:'';$('gErr').textContent='';$('gSave').disabled=!!(S.db&&!S.canWrite);
   const box=$('gPick');box.textContent='';
-  const others=[...S.chars.values()].filter(c=>c.id!==S.me.id&&c.nick);
+  const others=friendChars();
   others.forEach(c=>{
     const l=document.createElement('label');l.className='gp';
     const cb=document.createElement('input');cb.type='checkbox';cb.value=c.id;cb.checked=!!(g&&g.members.includes(c.id));
     const f=document.createElement('span');f.className='fig';f.innerHTML=fig(c);
     const n=document.createElement('span');n.className='nm';const b=document.createElement('b');b.textContent=c.nick;const u=document.createElement('span');u.textContent=c.user+'@msauradon';n.append(b,u);
     l.append(cb,f,n);box.appendChild(l)});
-  if(!others.length){const p=document.createElement('div');p.className='note';p.style.padding='10px';p.textContent='Ainda não há outros personagens para convidar.';box.appendChild(p)}
+  if(!others.length){const p=document.createElement('div');p.className='note';p.style.padding='10px';p.textContent='Adicione amigos primeiro para poder convidá-los.';box.appendChild(p)}
   openWin(W.group);$('gName').focus();
 }
 $('gForm').addEventListener('submit',async ev=>{
@@ -797,6 +839,7 @@ $('bNudge').onclick=()=>{if(!S.room||Date.now()-lastNudge<4000)return;lastNudge=
 addEventListener('storage',e=>{
   if(S.db)return;
   if(e.key==='msaur_chars'&&S.me){loadLocalChars();renderMain();renderProfiles()}
+  if(e.key==='msaur_friends'&&S.me){S.friends=LS.get('msaur_friends',[]);renderMain()}
   if(e.key==='msaur_groups'&&S.me){S.groups=LS.get('msaur_groups',[]);renderMain();renderProfiles()}
   if(e.key==='msaur_msgs'&&S.room&&W.chat.classList.contains('open'))onMsgs(localMsgs(),false);
 });
